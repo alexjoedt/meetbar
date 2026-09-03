@@ -388,7 +388,7 @@ Item {
               : null
         const duration = msg.imminent ? 15000 : 12000
         const isNow = a.threshold_min === undefined || a.threshold_min === null || a.threshold_min <= 0
-        if (isNow && overlayAlert) {
+        if (isNow && overlayAlert && joinUrl.length > 0) {
           showStartingOverlay(msg.title, joinUrl)
         } else if (msg.imminent) {
           ToastService.showWarning(msg.title, msg.body, duration, actionLabel, actionCb)

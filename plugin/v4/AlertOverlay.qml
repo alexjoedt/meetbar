@@ -89,7 +89,6 @@ PanelWindow {
         spacing: Style.marginM
 
         NButton {
-          visible: root.joinUrl.length > 0
           Layout.fillWidth: true
           text: root.pluginApi?.tr("notify.join") || "Join meeting"
           icon: "video"
