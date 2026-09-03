@@ -24,6 +24,7 @@ Item {
   property var notifiedKeys: ({})
   property int startCooldown: 0
   property bool pollInFlight: false
+  property bool alertsRerun: false
 
   property var cfg: pluginApi?.pluginSettings || ({})
   property var defaults: pluginApi?.manifest?.metadata?.defaultSettings || ({})
@@ -55,6 +56,7 @@ Item {
   onAuthChanged: refreshBarLabel()
   onDaemonChanged: refreshBarLabel()
   onNextEventChanged: refreshBarLabel()
+  onEventsChanged: armAlertTimer()
   onShowIdleChanged: refreshBarLabel()
   onIdleTextChanged: refreshBarLabel()
 
@@ -65,6 +67,14 @@ Item {
     running: true
     triggeredOnStart: true
     onTriggered: root.pollNow()
+  }
+
+  // One-shot poll at the next meeting start so "starting now" lands on the
+  // second instead of somewhere inside the regular poll interval.
+  Timer {
+    id: alertTimer
+    repeat: false
+    onTriggered: root.pollAlertsNow()
   }
 
   Timer {
@@ -178,13 +188,18 @@ Item {
     }
     onExited: function (exitCode, exitStatus) {
       root.pollInFlight = false
-      if (exitCode !== 0)
-        return
-      try {
-        const al = JSON.parse(alertsOut.text)
-        root.handleAlerts(al.alerts || [])
-      } catch (e) {
-        Logger.w("Meetbar", "alerts parse failed: " + e)
+      if (exitCode === 0) {
+        try {
+          const al = JSON.parse(alertsOut.text)
+          root.handleAlerts(al.alerts || [])
+        } catch (e) {
+          Logger.w("Meetbar", "alerts parse failed: " + e)
+        }
+      }
+      root.armAlertTimer()
+      if (root.alertsRerun) {
+        root.alertsRerun = false
+        root.pollAlertsNow()
       }
     }
   }
@@ -288,6 +303,34 @@ Item {
     pollInFlight = true
     statusProc.command = [cliPath, "status", "--json"]
     statusProc.running = true
+  }
+
+  // Alerts only, skipping the status/upcoming chain. Runs after a chained
+  // poll finishes when one is in flight, so a start instant is never missed.
+  function pollAlertsNow() {
+    if (auth !== "connected")
+      return
+    if (pollInFlight) {
+      alertsRerun = true
+      return
+    }
+    pollInFlight = true
+    alertsProc.command = [cliPath, "alerts", "poll", "--json"]
+    alertsProc.running = true
+  }
+
+  function armAlertTimer() {
+    alertTimer.stop()
+    const now = Date.now()
+    for (let i = 0; i < events.length; i++) {
+      const startMs = Date.parse(events[i].start)
+      if (isNaN(startMs) || startMs <= now)
+        continue
+      // Slack so the daemon clock is past the start when the request lands.
+      alertTimer.interval = startMs - now + 200
+      alertTimer.start()
+      return
+    }
   }
 
   function login() {
