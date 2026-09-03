@@ -122,7 +122,7 @@ ColumnLayout {
 
     NToggle {
       label: pluginApi?.tr("settings.overlay-alert") || "Fullscreen alert when a meeting starts"
-      description: pluginApi?.tr("settings.overlay-alert-desc") || "Show a centered overlay instead of a toast for meetings starting now"
+      description: pluginApi?.tr("settings.overlay-alert-desc") || "Show a centered overlay for meetings starting now that have a join link"
       checked: root.overlayAlert
       onToggled: checked => root.overlayAlert = checked
     }
