@@ -321,6 +321,22 @@ func TestRefreshNotifiesOnceWhenLoginExpires(t *testing.T) {
 	}
 }
 
+func TestBeginLoginCancelsPendingLogin(t *testing.T) {
+	app, _, _ := newTestApp(t, []int{0})
+
+	first, cancelFirst := app.beginLogin(context.Background())
+	defer cancelFirst()
+	second, cancelSecond := app.beginLogin(context.Background())
+	defer cancelSecond()
+
+	if first.Err() == nil {
+		t.Fatal("pending login was not cancelled by the newer one")
+	}
+	if second.Err() != nil {
+		t.Fatalf("newer login cancelled: %v", second.Err())
+	}
+}
+
 func TestHandleAuthLoginWithoutCredentials(t *testing.T) {
 	// Isolate from the environment/embedded defaults so this deterministically
 	// hits the "no credentials configured" error path without opening a browser.

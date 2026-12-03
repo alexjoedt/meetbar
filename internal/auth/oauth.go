@@ -33,6 +33,9 @@ var Scopes = []string{
 	"https://www.googleapis.com/auth/userinfo.email",
 }
 
+// LoginTimeout is how long Login waits for the browser callback.
+const LoginTimeout = 5 * time.Minute
+
 type Manager struct {
 	mu            sync.Mutex
 	creds         Credentials
@@ -194,7 +197,7 @@ func (m *Manager) Login(ctx context.Context) (string, error) {
 		fmt.Println("Opening browser for Google login…")
 	}
 
-	timeout := time.NewTimer(5 * time.Minute)
+	timeout := time.NewTimer(LoginTimeout)
 	defer timeout.Stop()
 
 	var code string

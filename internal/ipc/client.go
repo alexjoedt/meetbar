@@ -19,6 +19,11 @@ func NewClient(socketPath string) *Client {
 	return &Client{socketPath: socketPath, timeout: 2 * time.Minute}
 }
 
+// SetTimeout overrides the per-call deadline for calls that wait on the user.
+func (c *Client) SetTimeout(d time.Duration) {
+	c.timeout = d
+}
+
 func (c *Client) Call(method string, params any) (json.RawMessage, error) {
 	var raw json.RawMessage
 	if params != nil {

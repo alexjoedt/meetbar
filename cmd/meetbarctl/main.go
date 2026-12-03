@@ -12,6 +12,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/alex/meetbar/internal/auth"
 	"github.com/alex/meetbar/internal/config"
 	"github.com/alex/meetbar/internal/daemon"
 	"github.com/alex/meetbar/internal/ipc"
@@ -72,6 +73,9 @@ func main() {
 			}
 		})
 	case "login":
+		// Outlast the daemon's wait for the browser callback, otherwise the
+		// CLI reports a timeout while the login is still pending.
+		client.SetTimeout(auth.LoginTimeout + 30*time.Second)
 		res, err := ipc.CallDecode[ipc.LoginResult](client, "auth.login", nil)
 		if err != nil {
 			fatal(err)

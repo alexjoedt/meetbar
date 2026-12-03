@@ -49,6 +49,11 @@ type App struct {
 	mu     sync.RWMutex
 	auth   authManager
 	syncer eventSyncer
+
+	// loginCancel aborts the login that is still waiting for its browser
+	// callback, so a new login request replaces a stuck one.
+	loginMu     sync.Mutex
+	loginCancel context.CancelFunc
 }
 
 func (a *App) getAuth() authManager {
@@ -321,6 +326,19 @@ func (a *App) status() ipc.StatusResult {
 	return res
 }
 
+// beginLogin cancels a login that is still waiting for its browser callback
+// and returns the context for the new one.
+func (a *App) beginLogin(ctx context.Context) (context.Context, context.CancelFunc) {
+	loginCtx, cancel := context.WithCancel(ctx)
+	a.loginMu.Lock()
+	if a.loginCancel != nil {
+		a.loginCancel()
+	}
+	a.loginCancel = cancel
+	a.loginMu.Unlock()
+	return loginCtx, cancel
+}
+
 func (a *App) login(ctx context.Context) (any, error) {
 	// Re-resolve credentials in case user dropped credentials.json after start
 	credPaths := []string{
@@ -335,9 +353,13 @@ func (a *App) login(ctx context.Context) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	// preserve existing token state if any — replace manager
-	email, err := mgr.Login(ctx)
+	loginCtx, cancel := a.beginLogin(ctx)
+	defer cancel()
+	email, err := mgr.Login(loginCtx)
 	if err != nil {
+		if loginCtx.Err() != nil && ctx.Err() == nil {
+			return nil, fmt.Errorf("login replaced by a newer login request")
+		}
 		return nil, err
 	}
 	syncer := calendar.NewSyncer(func(ctx context.Context) (*http.Client, error) {
