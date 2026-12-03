@@ -49,6 +49,11 @@ type App struct {
 	mu     sync.RWMutex
 	auth   authManager
 	syncer eventSyncer
+
+	// loginCancel aborts the login that is still waiting for its browser
+	// callback, so a new login request replaces a stuck one.
+	loginMu     sync.Mutex
+	loginCancel context.CancelFunc
 }
 
 func (a *App) getAuth() authManager {
@@ -133,7 +138,7 @@ func Run(ctx context.Context, log *slog.Logger) error {
 
 	// Initial sync if authenticated
 	if st, _ := authMgr.Status(); st == "connected" {
-		if err := syncer.Refresh(ctx); err != nil {
+		if err := app.refresh(ctx, syncer, authMgr); err != nil {
 			log.Warn("initial sync failed", "err", err)
 		}
 	}
@@ -155,10 +160,11 @@ func (a *App) loop(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			if st, _ := a.getAuth().Status(); st != "connected" {
+			syncer, authMgr := a.getSyncer(), a.getAuth()
+			if st, _ := authMgr.Status(); st != "connected" {
 				continue
 			}
-			if err := a.getSyncer().Refresh(ctx); err != nil {
+			if err := a.refresh(ctx, syncer, authMgr); err != nil {
 				a.log.Warn("sync failed", "err", err)
 				continue
 			}
@@ -199,6 +205,23 @@ func (a *App) evaluateAlerts(ctx context.Context) {
 	}
 }
 
+// refresh pulls from Google. Callers only call it while connected, so a
+// failure that leaves auth disconnected means Google just rejected the
+// refresh token; the user is told once, because later syncs are skipped.
+func (a *App) refresh(ctx context.Context, syncer eventSyncer, authMgr authManager) error {
+	err := syncer.Refresh(ctx)
+	if err == nil {
+		return nil
+	}
+	if st, _ := authMgr.Status(); st != "connected" {
+		a.log.Warn("google login expired, reconnect required")
+		if nerr := a.notify(ctx, "Meetbar", "Google login expired. Reconnect to keep your meetings in sync.", ""); nerr != nil {
+			a.log.Warn("notify-send failed", "err", nerr)
+		}
+	}
+	return err
+}
+
 // refreshIfStale pulls from Google when the cached snapshot is missing or older
 // than one sync interval, so on-demand queries do not serve stale events.
 func (a *App) refreshIfStale(ctx context.Context, syncer eventSyncer, authMgr authManager) {
@@ -207,7 +230,7 @@ func (a *App) refreshIfStale(ctx context.Context, syncer eventSyncer, authMgr au
 		return
 	}
 	if st, _ := authMgr.Status(); st == "connected" {
-		_ = syncer.Refresh(ctx)
+		_ = a.refresh(ctx, syncer, authMgr)
 	}
 }
 
@@ -274,7 +297,7 @@ func (a *App) syncNow(ctx context.Context) (any, error) {
 		return nil, fmt.Errorf("not connected")
 	}
 	syncer := a.getSyncer()
-	if err := syncer.Refresh(ctx); err != nil {
+	if err := a.refresh(ctx, syncer, authMgr); err != nil {
 		return nil, fmt.Errorf("sync calendars: %w", err)
 	}
 	a.evaluateAlerts(ctx)
@@ -303,6 +326,19 @@ func (a *App) status() ipc.StatusResult {
 	return res
 }
 
+// beginLogin cancels a login that is still waiting for its browser callback
+// and returns the context for the new one.
+func (a *App) beginLogin(ctx context.Context) (context.Context, context.CancelFunc) {
+	loginCtx, cancel := context.WithCancel(ctx)
+	a.loginMu.Lock()
+	if a.loginCancel != nil {
+		a.loginCancel()
+	}
+	a.loginCancel = cancel
+	a.loginMu.Unlock()
+	return loginCtx, cancel
+}
+
 func (a *App) login(ctx context.Context) (any, error) {
 	// Re-resolve credentials in case user dropped credentials.json after start
 	credPaths := []string{
@@ -317,9 +353,13 @@ func (a *App) login(ctx context.Context) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	// preserve existing token state if any — replace manager
-	email, err := mgr.Login(ctx)
+	loginCtx, cancel := a.beginLogin(ctx)
+	defer cancel()
+	email, err := mgr.Login(loginCtx)
 	if err != nil {
+		if loginCtx.Err() != nil && ctx.Err() == nil {
+			return nil, fmt.Errorf("login replaced by a newer login request")
+		}
 		return nil, err
 	}
 	syncer := calendar.NewSyncer(func(ctx context.Context) (*http.Client, error) {
