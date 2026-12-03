@@ -3,6 +3,7 @@ package auth
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -41,6 +42,9 @@ type Manager struct {
 	email         string
 	ts            oauth2.TokenSource
 	loginInFlight bool
+	// expired is set once Google rejects the refresh token (invalid_grant).
+	// Only a new login recovers from that, so the token counts as gone.
+	expired bool
 }
 
 func NewManager(creds Credentials, tokenPath string) (*Manager, error) {
@@ -64,7 +68,7 @@ func NewManager(creds Credentials, tokenPath string) (*Manager, error) {
 func (m *Manager) Status() (auth string, email string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.token == nil {
+	if m.token == nil || m.expired {
 		return "disconnected", ""
 	}
 	// Connected if we have a refresh token or a still-valid access token.
@@ -80,6 +84,9 @@ func (m *Manager) HTTPClient(ctx context.Context) (*http.Client, error) {
 	if m.token == nil {
 		return nil, fmt.Errorf("not authenticated")
 	}
+	if m.expired {
+		return nil, fmt.Errorf("google login expired, run: meetbarctl login")
+	}
 	if m.ts == nil {
 		m.ts = m.config.TokenSource(ctx, m.token)
 	}
@@ -94,6 +101,12 @@ type savingTokenSource struct {
 func (s *savingTokenSource) Token() (*oauth2.Token, error) {
 	tok, err := s.inner.Token()
 	if err != nil {
+		var re *oauth2.RetrieveError
+		if errors.As(err, &re) && re.ErrorCode == "invalid_grant" {
+			s.m.mu.Lock()
+			s.m.expired = true
+			s.m.mu.Unlock()
+		}
 		return nil, err
 	}
 	s.m.mu.Lock()
@@ -215,6 +228,7 @@ func (m *Manager) Login(ctx context.Context) (string, error) {
 	m.mu.Lock()
 	m.token = tok
 	m.email = email
+	m.expired = false
 	m.config.RedirectURL = ""
 	m.ts = cfg.TokenSource(context.Background(), tok)
 	m.mu.Unlock()

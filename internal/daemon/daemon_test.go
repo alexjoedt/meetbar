@@ -49,6 +49,7 @@ type fakeSyncer struct {
 	events       []ipc.Event
 	refreshErr   error
 	refreshCalls int
+	onRefresh    func()
 	calendars    []ipc.CalendarInfo
 }
 
@@ -56,6 +57,9 @@ func (f *fakeSyncer) Refresh(ctx context.Context) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.refreshCalls++
+	if f.onRefresh != nil {
+		f.onRefresh()
+	}
 	return f.refreshErr
 }
 
@@ -272,6 +276,48 @@ func TestSyncPropagatesRefreshError(t *testing.T) {
 	}
 	if fs.refreshCalls != 1 {
 		t.Fatalf("refreshCalls = %d, want 1", fs.refreshCalls)
+	}
+}
+
+func TestRefreshNotifiesOnceWhenLoginExpires(t *testing.T) {
+	tests := []struct {
+		name        string
+		expires     bool
+		wantNotices int
+		wantSyncs   int
+	}{
+		{"refresh token rejected", true, 1, 1},
+		{"transient failure", false, 0, 2},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			app, fa, fs := newTestApp(t, []int{0})
+			notices := 0
+			app.notify = func(ctx context.Context, title, body, actionURL string) error {
+				notices++
+				return nil
+			}
+			fs.refreshErr = errors.New("sync boom")
+			if tt.expires {
+				fs.onRefresh = func() {
+					fa.mu.Lock()
+					fa.state = "disconnected"
+					fa.mu.Unlock()
+				}
+			}
+
+			for i := 0; i < 2; i++ {
+				if _, err := app.handle(context.Background(), "sync", nil); err == nil {
+					t.Fatal("expected sync to fail")
+				}
+			}
+			if notices != tt.wantNotices {
+				t.Fatalf("notices = %d, want %d", notices, tt.wantNotices)
+			}
+			if fs.refreshCalls != tt.wantSyncs {
+				t.Fatalf("refresh calls = %d, want %d", fs.refreshCalls, tt.wantSyncs)
+			}
+		})
 	}
 }
 

@@ -1,11 +1,15 @@
 package auth
 
 import (
+	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"slices"
 	"testing"
+	"time"
 
 	"golang.org/x/oauth2"
 )
@@ -113,6 +117,54 @@ func TestFetchTokenInfo(t *testing.T) {
 			}
 			if !slices.Equal(got, tt.wantScopes) {
 				t.Fatalf("fetchTokenInfo() = %v, want %v", got, tt.wantScopes)
+			}
+		})
+	}
+}
+
+func TestManagerExpiresOnInvalidGrant(t *testing.T) {
+	tests := []struct {
+		name       string
+		status     int
+		body       string
+		wantStatus string
+	}{
+		{"refresh token rejected", http.StatusBadRequest, `{"error":"invalid_grant","error_description":"Token has been expired or revoked."}`, "disconnected"},
+		{"token endpoint down", http.StatusInternalServerError, `{"error":"server_error"}`, "connected"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(tt.status)
+				fmt.Fprint(w, tt.body)
+			}))
+			defer srv.Close()
+
+			tokenPath := filepath.Join(t.TempDir(), "token.json")
+			stale := &oauth2.Token{AccessToken: "old", RefreshToken: "refresh", Expiry: time.Now().Add(-time.Hour)}
+			if err := SaveToken(tokenPath, stale, "you@example.com"); err != nil {
+				t.Fatal(err)
+			}
+			m, err := NewManager(Credentials{ClientID: "id", ClientSecret: "secret"}, tokenPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			m.config.Endpoint.TokenURL = srv.URL
+
+			client, err := m.HTTPClient(context.Background())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := client.Get(srv.URL); err == nil {
+				t.Fatal("expected request to fail on token refresh")
+			}
+			if got, _ := m.Status(); got != tt.wantStatus {
+				t.Fatalf("status = %q, want %q", got, tt.wantStatus)
+			}
+			_, err = m.HTTPClient(context.Background())
+			if wantErr := tt.wantStatus == "disconnected"; (err != nil) != wantErr {
+				t.Fatalf("HTTPClient err = %v, want error: %v", err, wantErr)
 			}
 		})
 	}
